@@ -1,51 +1,85 @@
 /**
  * ==========================================================================
  * 나를 소개하는 웹페이지 (Vanilla JS) - Main Script
- * 역할: 중앙 상태 관리, 네비게이션, 다크 모드, 폼 유효성 검사, GitHub API 연동,
- *       Array.filter 기반 프로젝트 필터링, 스크롤 애니메이션
- * 원칙: var 금지(const/let만 사용), HTML onclick 금지(addEventListener만 사용)
- * 아키텍처: 단일 STATE 객체 → setState() → 상태 변경 감지 → render() 자동 호출
+ * 역할: 중앙 상태 관리(STATE), 네비게이션, 다크 모드, 폼 유효성 검사,
+ *       GitHub API 비동기 연동, Array.filter 기반 프로젝트 필터링, 스크롤 애니메이션
+ * 원칙: var 금지(const/let만 사용), HTML onclick/인라인 style 금지(addEventListener만 사용)
+ * 아키텍처: 사용자 이벤트 → setState() 상태 변경 → render*() 화면 업데이트 (단방향 흐름)
  * ==========================================================================
  */
 
 'use strict';
 
 // --------------------------------------------------------------------------
-// 1. 전역 상수 및 DOM 요소 참조
+// 1. 전역 상수 및 DOM 요소 참조 (querySelector 일원화)
 // --------------------------------------------------------------------------
 const GITHUB_USERNAME = 'ChoMyeongHwan';
-const GITHUB_API_URL = `https://api.github.com/users/${GITHUB_USERNAME}/repos?sort=updated&per_page=6`;
+const GITHUB_API_URL = `https://api.github.com/users/${GITHUB_USERNAME}/repos?sort=updated&per_page=12`;
 const THEME_STORAGE_KEY = 'portfolio_theme';
 const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+const DEFAULT_FILTER_LANGUAGES = ['JavaScript', 'Java', 'Python', 'HTML', 'CSS'];
 
-// DOM Elements
-const header = document.getElementById('header');
-const navMenu = document.getElementById('nav-menu');
-const hamburgerBtn = document.getElementById('hamburger-btn');
-const themeToggleBtn = document.getElementById('theme-toggle');
-const scrollTopBtn = document.getElementById('scroll-top-btn');
-const contactForm = document.getElementById('contact-form');
-const projectsContainer = document.getElementById('projects-container');
-const formFeedback = document.getElementById('form-feedback');
+const FORM_FIELDS = [
+  {
+    id: 'name',
+    requiredMsg: '이름을 입력해 주세요.'
+  },
+  {
+    id: 'email',
+    requiredMsg: '이메일을 입력해 주세요.',
+    invalidMsg: '올바른 이메일 주소 형식을 입력해 주세요 (예: example@domain.com)'
+  },
+  {
+    id: 'message',
+    requiredMsg: '문의 내용을 입력해 주세요.'
+  }
+];
+
+// DOM Elements (querySelector 활용)
+const header = document.querySelector('#header');
+const navMenu = document.querySelector('#nav-menu');
+const hamburgerBtn = document.querySelector('#hamburger-btn');
+const themeToggleBtn = document.querySelector('#theme-toggle');
+const scrollTopBtn = document.querySelector('#scroll-top-btn');
+const contactForm = document.querySelector('#contact-form');
+const projectFilters = document.querySelector('#project-filters');
+const projectsContainer = document.querySelector('#projects-container');
+const formFeedback = document.querySelector('#form-feedback');
+
+// 폼 성공 알림 타이머 및 모바일 메뉴 포커스 복귀 플래그
+let feedbackTimeoutId = null;
+let shouldRestoreMenuFocus = false;
+let scrollObserver = null;
+
+/**
+ * 동적 문자열 HTML 특수문자 이스케이프 (XSS 방지 및 태그 깨짐 방어)
+ * @param {string} value
+ * @returns {string}
+ */
+const escapeHtml = (value) => String(value)
+  .replace(/&/g, '&amp;')
+  .replace(/</g, '&lt;')
+  .replace(/>/g, '&gt;')
+  .replace(/"/g, '&quot;')
+  .replace(/'/g, '&#39;');
+
+/**
+ * 언어 문자열을 CSS 클래스용 슬러그로 변환
+ * @param {string} lang
+ * @returns {string}
+ */
+const toLangSlug = (lang) => String(lang || 'other')
+  .toLowerCase()
+  .replace(/[^a-z0-9-]/g, '') || 'other';
 
 // --------------------------------------------------------------------------
-// 2. 중앙 상태(STATE) 객체 & 상태 관리 시스템 (#14 요구사항 충족)
-//    모든 앱 상태를 단일 객체에서 통합 관리하며,
-//    setState()를 통해서만 상태를 변경하고 연관 렌더 함수를 자동 호출합니다.
+// 2. 중앙 상태(STATE) 객체 & 상태 관리 시스템
+//    모든 핵심 UI 상태를 단일 객체에서 통합 관리하며,
+//    setState()를 통해서만 상태를 변경하고 연관 렌더 함수를 일괄 호출합니다.
 // --------------------------------------------------------------------------
 
 /**
  * 앱 전체 상태를 중앙 집중 관리하는 단일 상태 객체
- * @type {{
- *   theme: 'light' | 'dark',
- *   filter: string,
- *   repos: Array,
- *   projectStatus: 'idle' | 'loading' | 'success' | 'error' | 'empty',
- *   errorMessage: string,
- *   isRateLimit: boolean,
- *   mobileMenuOpen: boolean,
- *   scrollY: number
- * }}
  */
 const STATE = {
   theme: 'light',
@@ -55,41 +89,62 @@ const STATE = {
   errorMessage: '',
   isRateLimit: false,
   mobileMenuOpen: false,
-  scrollY: 0
+  scrollY: 0,
+  form: {
+    values: { name: '', email: '', message: '' },
+    errors: { name: '', email: '', message: '' },
+    submitted: false
+  }
 };
 
 /**
  * 상태 변경 함수 — STATE를 직접 수정하지 않고 반드시 이 함수를 통해 변경합니다.
- * 변경된 키에 따라 연관 렌더 함수를 자동 호출하여 UI를 동기화합니다.
- * @param {Partial<typeof STATE>} newState - 변경할 상태 속성 (부분 업데이트 지원)
+ * Set 큐를 사용하여 한 번의 setState 호출에서 중복 렌더링을 방지합니다.
+ * @param {Partial<typeof STATE>} newState
  */
 const setState = (newState) => {
-  const changedKeys = Object.keys(newState);
+  const renderQueue = new Set();
 
-  // 상태 객체에 변경 사항 반영
-  Object.assign(STATE, newState);
+  Object.keys(newState).forEach((key) => {
+    const nextValue = newState[key];
 
-  // 변경된 키별 렌더 함수 매핑 및 자동 호출
-  changedKeys.forEach((key) => {
+    // 원시 타입 값이 기존 상태와 동일하면 불필요한 DOM 업데이트 생략
+    if (typeof nextValue !== 'object' && STATE[key] === nextValue) {
+      return;
+    }
+
+    STATE[key] = nextValue;
+
     switch (key) {
       case 'theme':
-        renderTheme();
+        renderQueue.add(renderTheme);
+        break;
+      case 'repos':
+        renderQueue.add(renderFilterButtons);
+        renderQueue.add(renderProjects);
         break;
       case 'filter':
-      case 'repos':
+        renderQueue.add(syncFilterButtons);
+        renderQueue.add(renderProjects);
+        break;
       case 'projectStatus':
       case 'errorMessage':
       case 'isRateLimit':
-        renderProjects();
+        renderQueue.add(renderProjects);
         break;
       case 'mobileMenuOpen':
-        renderMobileMenu();
+        renderQueue.add(renderMobileMenu);
         break;
       case 'scrollY':
-        renderScrollUI();
+        renderQueue.add(renderScrollUI);
+        break;
+      case 'form':
+        renderQueue.add(renderForm);
         break;
     }
   });
+
+  renderQueue.forEach((renderFn) => renderFn());
 };
 
 // --------------------------------------------------------------------------
@@ -97,28 +152,29 @@ const setState = (newState) => {
 // --------------------------------------------------------------------------
 
 /**
- * 테마 렌더: STATE.theme에 따라 DOM 속성, 아이콘, localStorage를 동기화합니다.
+ * 테마 렌더: STATE.theme에 따라 루트 data-theme 속성 및 아이콘 클래스를 동기화합니다.
  */
 const renderTheme = () => {
   document.documentElement.setAttribute('data-theme', STATE.theme);
-  localStorage.setItem(THEME_STORAGE_KEY, STATE.theme);
 
   const themeIcon = themeToggleBtn ? themeToggleBtn.querySelector('.theme-icon') : null;
   if (themeIcon) {
     if (STATE.theme === 'dark') {
-      themeIcon.classList.replace('fa-moon', 'fa-sun');
+      themeIcon.classList.remove('fa-moon');
+      themeIcon.classList.add('fa-sun');
     } else {
-      themeIcon.classList.replace('fa-sun', 'fa-moon');
+      themeIcon.classList.remove('fa-sun');
+      themeIcon.classList.add('fa-moon');
     }
   }
 };
 
 /**
  * 모바일 메뉴 렌더: STATE.mobileMenuOpen에 따라 메뉴 표시/숨김을 동기화합니다.
- * 웹 접근성(a11y): 메뉴 오픈 시 첫 번째 링크 포커스 이동, 닫힐 때 햄버거 버튼 포커스 복귀
  */
 const renderMobileMenu = () => {
   if (!navMenu || !hamburgerBtn) return;
+
   navMenu.classList.toggle('active', STATE.mobileMenuOpen);
   hamburgerBtn.classList.toggle('active', STATE.mobileMenuOpen);
   hamburgerBtn.setAttribute('aria-expanded', String(STATE.mobileMenuOpen));
@@ -126,13 +182,16 @@ const renderMobileMenu = () => {
   if (STATE.mobileMenuOpen) {
     const firstLink = navMenu.querySelector('.nav-link');
     if (firstLink) firstLink.focus();
-  } else if (document.activeElement && navMenu.contains(document.activeElement)) {
-    hamburgerBtn.focus();
+  } else if (shouldRestoreMenuFocus) {
+    shouldRestoreMenuFocus = false;
+    if (window.innerWidth < 768) {
+      hamburgerBtn.focus();
+    }
   }
 };
 
 /**
- * 스크롤 UI 렌더: STATE.scrollY에 따라 헤더 배경, 스크롤탑 버튼, 네비 활성화를 동기화합니다.
+ * 스크롤 UI 렌더: STATE.scrollY에 따라 헤더 배경(60px), 스크롤탑 버튼(300px), 활성 메뉴를 동기화합니다.
  */
 const renderScrollUI = () => {
   if (header) {
@@ -145,14 +204,64 @@ const renderScrollUI = () => {
 };
 
 /**
- * 프로젝트 렌더: STATE.projectStatus, STATE.repos, STATE.filter에 따라
- * 프로젝트 목록 UI를 동기화합니다.
- * Array.filter를 사용하여 선택된 카테고리에 맞는 저장소만 필터링합니다. (#12 요구사항)
+ * 필터 버튼 목록 렌더: 기본 언어 목록에 저장소 내 추가 언어를 병합하여 필터 버튼을 구성합니다.
+ */
+const renderFilterButtons = () => {
+  if (!projectFilters) return;
+
+  const languageSet = new Map();
+  DEFAULT_FILTER_LANGUAGES.forEach((lang) => {
+    languageSet.set(lang.toLowerCase(), lang);
+  });
+
+  STATE.repos.forEach((repo) => {
+    if (repo && repo.language) {
+      const key = repo.language.toLowerCase();
+      if (!languageSet.has(key)) {
+        languageSet.set(key, repo.language);
+      }
+    }
+  });
+
+  const allBtnHtml = `
+    <button class="filter-btn ${STATE.filter === 'all' ? 'active' : ''}" data-filter="all" type="button">
+      <i class="fa-solid fa-layer-group" aria-hidden="true"></i> 전체
+    </button>
+  `;
+
+  const langBtnsHtml = Array.from(languageSet.values()).map((lang) => {
+    const isActive = STATE.filter.toLowerCase() === lang.toLowerCase();
+    const safeLang = escapeHtml(lang);
+    const slug = toLangSlug(lang);
+    return `
+      <button class="filter-btn ${isActive ? 'active' : ''}" data-filter="${safeLang}" type="button">
+        <span class="lang-dot lang-${slug}" aria-hidden="true"></span> ${safeLang}
+      </button>
+    `;
+  }).join('');
+
+  projectFilters.innerHTML = allBtnHtml + langBtnsHtml;
+};
+
+/**
+ * 필터 버튼 활성화 클래스 동기화
+ */
+const syncFilterButtons = () => {
+  const filterBtns = document.querySelectorAll('.filter-btn');
+  filterBtns.forEach((btn) => {
+    const btnFilter = btn.dataset.filter || '';
+    const isActive = btnFilter.toLowerCase() === STATE.filter.toLowerCase();
+    btn.classList.toggle('active', isActive);
+  });
+};
+
+/**
+ * 프로젝트 렌더: STATE.projectStatus, STATE.repos, STATE.filter에 따라 프로젝트 목록 UI를 렌더링합니다.
+ * Array.filter와 Array.map, 구조분해 할당, 템플릿 리터럴을 활용합니다.
  */
 const renderProjects = () => {
   if (!projectsContainer) return;
 
-  // 로딩 / 에러 / 빈 상태는 필터와 무관하게 렌더링
   switch (STATE.projectStatus) {
     case 'loading':
       projectsContainer.innerHTML = `
@@ -178,48 +287,57 @@ const renderProjects = () => {
       return;
   }
 
-  // ──────────────────────────────────────────────────────────────
-  // Array.filter 기반 카테고리 필터링 (#12 핵심 로직)
-  // STATE.filter 값에 따라 repos 배열을 필터링하여 조건에 맞는 항목만 추출합니다.
-  // ──────────────────────────────────────────────────────────────
+  // Array.filter 기반 언어별 필터링
   const filteredRepos = STATE.filter === 'all'
     ? STATE.repos
     : STATE.repos.filter((repo) => {
         const lang = (repo.language || '').toLowerCase();
-        const filterLang = STATE.filter.toLowerCase();
-        return lang === filterLang;
+        return lang === STATE.filter.toLowerCase();
       });
 
-  // 필터 결과가 비어있는 경우
+  // 선택한 언어에 해당하는 프로젝트가 없는 경우
   if (filteredRepos.length === 0) {
     projectsContainer.innerHTML = `
       <div class="filter-empty-state">
         <i class="fa-solid fa-filter-circle-xmark" aria-hidden="true"></i>
-        <p>'${STATE.filter}' 언어로 작성된 프로젝트가 없습니다.</p>
+        <p class="filter-empty-text"></p>
         <button class="btn btn-secondary filter-reset-btn" type="button">
           <i class="fa-solid fa-rotate-left" aria-hidden="true"></i> 전체 보기
         </button>
       </div>
     `;
+
+    const emptyTextEl = projectsContainer.querySelector('.filter-empty-text');
+    if (emptyTextEl) {
+      emptyTextEl.textContent = `'${STATE.filter}' 언어로 작성된 프로젝트가 없습니다.`;
+    }
+
     const resetBtn = projectsContainer.querySelector('.filter-reset-btn');
     if (resetBtn) {
       resetBtn.addEventListener('click', () => {
         setState({ filter: 'all' });
-        syncFilterButtons('all');
       });
     }
     return;
   }
 
-  // 성공 상태: 필터링된 프로젝트 카드 렌더링 (ES6+ map, 구조분해 할당, 템플릿 리터럴)
+  // 성공 상태: ES6+ 구조분해 할당 + Array.map + 템플릿 리터럴로 카드 생성
   const cardsHtml = filteredRepos.map((repo) => {
     const {
-      name,
-      description = '등록된 프로젝트 설명이 없습니다.',
-      html_url,
-      language = '기타',
-      stargazers_count = 0
+      name = 'untitled-repo',
+      description,
+      html_url: htmlUrl = '#',
+      language,
+      stargazers_count: stargazersCount = 0
     } = repo;
+
+    const safeName = escapeHtml(name);
+    const safeDesc = escapeHtml(description || '등록된 프로젝트 설명이 없습니다.');
+    const repoLang = language || '기타';
+    const safeLang = escapeHtml(repoLang);
+    const langSlug = toLangSlug(repoLang);
+    const safeUrl = /^https?:\/\//i.test(htmlUrl) ? escapeHtml(htmlUrl) : '#';
+    const safeStars = Number.isFinite(Number(stargazersCount)) ? Number(stargazersCount) : 0;
 
     return `
       <article class="project-card">
@@ -228,22 +346,22 @@ const renderProjects = () => {
             <span class="project-icon-box" aria-hidden="true">
               <i class="fa-solid fa-book-bookmark"></i>
             </span>
-            <a href="${html_url}" target="_blank" rel="noopener noreferrer" class="project-external-btn" aria-label="${name} 저장소 바로가기">
+            <a href="${safeUrl}" target="_blank" rel="noopener noreferrer" class="project-external-btn" aria-label="${safeName} 저장소 바로가기">
               <i class="fa-solid fa-arrow-up-right-from-square" aria-hidden="true"></i>
             </a>
           </div>
           <h3 class="project-title">
-            <a href="${html_url}" target="_blank" rel="noopener noreferrer">${name}</a>
+            <a href="${safeUrl}" target="_blank" rel="noopener noreferrer">${safeName}</a>
           </h3>
-          <p class="project-desc">${description || '등록된 프로젝트 설명이 없습니다.'}</p>
+          <p class="project-desc">${safeDesc}</p>
         </div>
         <div class="project-meta">
           <span class="project-lang">
-            <span class="lang-dot lang-${(language || 'other').toLowerCase()}" aria-hidden="true"></span>
-            ${language || 'Web'}
+            <span class="lang-dot lang-${langSlug}" aria-hidden="true"></span>
+            ${safeLang}
           </span>
           <span class="project-stars">
-            <i class="fa-solid fa-star" aria-hidden="true"></i> ${stargazers_count}
+            <i class="fa-solid fa-star" aria-hidden="true"></i> ${safeStars}
           </span>
         </div>
       </article>
@@ -252,24 +370,24 @@ const renderProjects = () => {
 
   projectsContainer.innerHTML = cardsHtml;
 
-  // 새로 생성된 카드에 애니메이션 관찰자 적용
-  initScrollAnimation();
+  // 동적으로 생성된 카드에 스크롤 애니메이션 관찰 연결
+  observeAnimatedTargets(projectsContainer);
 };
 
 /**
- * 에러 상태 UI 렌더링 (재시도 버튼 + 데모 데이터 토글 지원)
+ * 에러 상태 UI 렌더링 ("프로젝트를 불러올 수 없습니다" 메시지 + 재시도 버튼)
  */
 const renderProjectError = () => {
   if (!projectsContainer) return;
 
   const rateLimitNotice = STATE.isRateLimit
-    ? '<p class="error-notice">⚠️ GitHub API 호출 제한(시간당 60회)이 발생했습니다.</p>'
+    ? '<p class="error-notice">GitHub API 시간당 호출 제한(60회, 403 응답)이 발생했습니다. 잠시 후 다시 시도하거나 샘플 프로젝트를 확인해 주세요.</p>'
     : '';
 
   projectsContainer.innerHTML = `
     <div class="state-container error-state">
       <i class="fa-solid fa-triangle-exclamation state-icon state-icon-error" aria-hidden="true"></i>
-      <p class="state-text">프로젝트를 불러올 수 없습니다. (${STATE.errorMessage})</p>
+      <p class="state-text error-detail-text"></p>
       ${rateLimitNotice}
       <div class="error-actions">
         <button id="retry-btn" class="btn btn-primary" type="button">
@@ -282,12 +400,19 @@ const renderProjectError = () => {
     </div>
   `;
 
-  const retryBtn = document.getElementById('retry-btn');
+  const detailTextEl = projectsContainer.querySelector('.error-detail-text');
+  if (detailTextEl) {
+    detailTextEl.textContent = STATE.errorMessage
+      ? `프로젝트를 불러올 수 없습니다. (${STATE.errorMessage})`
+      : '프로젝트를 불러올 수 없습니다.';
+  }
+
+  const retryBtn = projectsContainer.querySelector('#retry-btn');
   if (retryBtn) {
     retryBtn.addEventListener('click', fetchGitHubProjects);
   }
 
-  const demoBtn = document.getElementById('demo-btn');
+  const demoBtn = projectsContainer.querySelector('#demo-btn');
   if (demoBtn) {
     demoBtn.addEventListener('click', () => {
       setState({
@@ -295,16 +420,16 @@ const renderProjectError = () => {
         projectStatus: 'success',
         filter: 'all'
       });
-      syncFilterButtons('all');
     });
   }
 };
 
 /**
- * 빈 데이터 상태 UI 렌더링
+ * 빈 데이터 상태 UI 렌더링 ("표시할 프로젝트가 없습니다" 메시지)
  */
 const renderProjectEmpty = () => {
   if (!projectsContainer) return;
+
   projectsContainer.innerHTML = `
     <div class="state-container empty-state">
       <i class="fa-solid fa-folder-open state-icon state-icon-empty" aria-hidden="true"></i>
@@ -315,7 +440,7 @@ const renderProjectEmpty = () => {
     </div>
   `;
 
-  const emptyDemoBtn = document.getElementById('empty-demo-btn');
+  const emptyDemoBtn = projectsContainer.querySelector('#empty-demo-btn');
   if (emptyDemoBtn) {
     emptyDemoBtn.addEventListener('click', () => {
       setState({
@@ -323,13 +448,51 @@ const renderProjectEmpty = () => {
         projectStatus: 'success',
         filter: 'all'
       });
-      syncFilterButtons('all');
     });
   }
 };
 
+/**
+ * 폼 렌더: STATE.form 상태에 따라 각 필드의 invalid 스타일, 에러 문구(textContent), 성공 배너를 동기화합니다.
+ */
+const renderForm = () => {
+  if (!contactForm) return;
+
+  FORM_FIELDS.forEach(({ id }) => {
+    const inputEl = contactForm.querySelector(`#${id}`);
+    const errorEl = contactForm.querySelector(`#${id}-error`);
+    if (!inputEl || !errorEl) return;
+
+    const errorMsg = STATE.form.errors[id] || '';
+    const hasError = Boolean(errorMsg);
+
+    inputEl.classList.toggle('invalid', hasError);
+    if (hasError) {
+      inputEl.setAttribute('aria-invalid', 'true');
+    } else {
+      inputEl.removeAttribute('aria-invalid');
+    }
+
+    // textContent로 에러 메시지 텍스트 업데이트
+    errorEl.textContent = errorMsg;
+  });
+
+  if (formFeedback) {
+    if (STATE.form.submitted) {
+      formFeedback.classList.add('success');
+      formFeedback.innerHTML = `
+        <i class="fa-solid fa-circle-check" aria-hidden="true"></i>
+        <span><strong>메시지가 성공적으로 전송되었습니다!</strong> 빠른 시일 내에 회신드리겠습니다.</span>
+      `;
+    } else {
+      formFeedback.classList.remove('success');
+      formFeedback.textContent = '';
+    }
+  }
+};
+
 // --------------------------------------------------------------------------
-// 4. 데모용 샘플 프로젝트 데이터 (API 403 Rate Limit 또는 빈 저장소 대비)
+// 4. 데모용 샘플 프로젝트 데이터 (API 403 Rate Limit 또는 오프라인/빈 저장소 대비)
 // --------------------------------------------------------------------------
 const SAMPLE_PROJECTS = [
   {
@@ -360,15 +523,14 @@ const SAMPLE_PROJECTS = [
 // --------------------------------------------------------------------------
 
 /**
- * 현재 보이는 섹션에 맞추어 네비게이션 활성 링크 업데이트
- * (Contact 섹션 등 최하단 섹션이 브라우저 뷰포트 한계로 활성화되지 않는 문제 해결)
+ * 현재 스크롤 위치에 맞춰 네비게이션 활성 링크(.active) 업데이트
  */
 const highlightActiveNavLink = () => {
   const sections = document.querySelectorAll('main section[id]');
   const navLinks = document.querySelectorAll('.nav-link');
-  const headerHeight = header ? header.offsetHeight : 70;
+  const headerHeight = header ? header.offsetHeight : 72;
 
-  // 1. 페이지 최하단 도달 시 마지막 메뉴(Contact) 활성화
+  // 페이지 최하단 도달 시 마지막 메뉴(Contact) 활성화
   const isAtBottom = (window.innerHeight + STATE.scrollY) >= (document.documentElement.scrollHeight - 80);
 
   if (isAtBottom) {
@@ -380,7 +542,6 @@ const highlightActiveNavLink = () => {
     return;
   }
 
-  // 2. 일반 스크롤 영역: 뷰포트 상단 기준선을 지나는 섹션 감지
   let currentActiveId = '';
   const triggerPoint = STATE.scrollY + headerHeight + 60;
 
@@ -395,184 +556,169 @@ const highlightActiveNavLink = () => {
   if (currentActiveId) {
     navLinks.forEach((link) => {
       const href = link.getAttribute('href');
-      if (href === `#${currentActiveId}`) {
-        link.classList.add('active');
-      } else {
-        link.classList.remove('active');
-      }
+      link.classList.toggle('active', href === `#${currentActiveId}`);
     });
   }
 };
 
 /**
- * 페이지 최상단으로 부드럽게 스크롤 이동
+ * 페이지 맨 위로 부드럽게 이동
  */
 const scrollToTop = () => {
   window.scrollTo({ top: 0, behavior: 'smooth' });
 };
 
 // --------------------------------------------------------------------------
-// 6. 스크롤 진입 애니메이션 (Intersection Observer)
+// 6. 스크롤 진입 애니메이션 (Intersection Observer, threshold: 0.2)
 // --------------------------------------------------------------------------
 const initScrollAnimation = () => {
   if (!('IntersectionObserver' in window)) return;
 
-  const observerOptions = {
-    root: null,
-    rootMargin: '0px',
-    threshold: 0.2
-  };
-
-  const observer = new IntersectionObserver((entries, obs) => {
-    entries.forEach((entry) => {
-      if (entry.isIntersecting) {
-        entry.target.classList.add('fade-in-visible');
-        obs.unobserve(entry.target);
+  if (!scrollObserver) {
+    scrollObserver = new IntersectionObserver(
+      (entries, obs) => {
+        entries.forEach((entry) => {
+          if (entry.isIntersecting) {
+            entry.target.classList.add('fade-in-visible');
+            obs.unobserve(entry.target);
+          }
+        });
+      },
+      {
+        root: null,
+        rootMargin: '0px',
+        threshold: 0.2
       }
-    });
-  }, observerOptions);
+    );
+  }
 
-  const animatedElements = document.querySelectorAll('.about-card, .skill-group, .project-card, .contact-wrapper');
+  observeAnimatedTargets(document);
+};
+
+/**
+ * 지정된 루트 내부의 미노출 애니메이션 대상 요소만 관찰 등록
+ * @param {ParentNode} rootNode
+ */
+const observeAnimatedTargets = (rootNode) => {
+  if (!scrollObserver || !rootNode) return;
+
+  const animatedElements = rootNode.querySelectorAll(
+    '.about-card:not(.fade-in-visible), .skill-group:not(.fade-in-visible), .project-card:not(.fade-in-visible), .contact-wrapper:not(.fade-in-visible)'
+  );
+
   animatedElements.forEach((el) => {
     el.classList.add('fade-in-target');
-    observer.observe(el);
+    scrollObserver.observe(el);
   });
 };
 
 // --------------------------------------------------------------------------
-// 7. Contact 폼 실시간 유효성 검사
+// 7. Contact 폼 실시간 유효성 검사 (이벤트 → STATE.form 변경 → renderForm)
 // --------------------------------------------------------------------------
 
 /**
- * 단일 필드 유효성 검사 및 에러 메시지 렌더링
- * @param {HTMLInputElement | HTMLTextAreaElement} inputEl
- * @param {HTMLElement} errorEl
- * @param {string} fieldName
- * @param {boolean} isInitialTyping - 오류가 없는 상태에서 처음 입력 중인지 여부
- * @returns {boolean} 유효 여부
+ * 단일 필드의 입력값을 검증하여 에러 문자열 반환 (통과 시 빈 문자열 '')
+ * @param {string} fieldId
+ * @param {string} rawValue
+ * @returns {string}
  */
-const validateField = (inputEl, errorEl, fieldName, isInitialTyping = false) => {
-  if (!inputEl || !errorEl) return false;
+const getFieldError = (fieldId, rawValue) => {
+  const fieldConfig = FORM_FIELDS.find((item) => item.id === fieldId);
+  if (!fieldConfig) return '';
 
-  const value = inputEl.value.trim();
-
-  // 1. 필수값 검증
+  const value = String(rawValue || '').trim();
   if (!value) {
-    if (isInitialTyping) {
-      inputEl.classList.remove('invalid');
-      inputEl.removeAttribute('aria-invalid');
-      errorEl.innerHTML = '';
-      return false;
-    }
-    inputEl.classList.add('invalid');
-    inputEl.setAttribute('aria-invalid', 'true');
-    errorEl.innerHTML = `<i class="fa-solid fa-circle-exclamation" aria-hidden="true"></i> ${fieldName}을(를) 입력해 주세요.`;
-    return false;
+    return fieldConfig.requiredMsg;
   }
 
-  // 2. 이메일 형식 검증
-  if (inputEl.type === 'email') {
-    const isValidEmail = EMAIL_REGEX.test(value);
-
-    if (isInitialTyping && !isValidEmail) {
-      return false;
-    }
-
-    if (!isValidEmail) {
-      inputEl.classList.add('invalid');
-      inputEl.setAttribute('aria-invalid', 'true');
-      errorEl.innerHTML = `<i class="fa-solid fa-circle-exclamation" aria-hidden="true"></i> 올바른 이메일 주소 형식을 입력해 주세요 (예: example@domain.com)`;
-      return false;
-    }
+  if (fieldId === 'email' && !EMAIL_REGEX.test(value)) {
+    return fieldConfig.invalidMsg || '올바른 이메일 형식을 입력해 주세요.';
   }
 
-  // 3. 통과 시 에러 상태 즉시 해제
-  inputEl.classList.remove('invalid');
-  inputEl.setAttribute('aria-invalid', 'false');
-  errorEl.innerHTML = '';
-  return true;
+  return '';
 };
 
 /**
- * 폼 전체 유효성 검사 (제출 시 실행)
- */
-const validateForm = () => {
-  const nameInput = document.getElementById('name');
-  const nameError = document.getElementById('name-error');
-  const emailInput = document.getElementById('email');
-  const emailError = document.getElementById('email-error');
-  const messageInput = document.getElementById('message');
-  const messageError = document.getElementById('message-error');
-
-  const isNameValid = validateField(nameInput, nameError, '이름', false);
-  const isEmailValid = validateField(emailInput, emailError, '이메일', false);
-  const isMessageValid = validateField(messageInput, messageError, '문의 내용', false);
-
-  // 오류가 있는 첫 번째 필드로 자동 포커스 이동 (접근성)
-  if (!isNameValid && nameInput) {
-    nameInput.focus();
-  } else if (!isEmailValid && emailInput) {
-    emailInput.focus();
-  } else if (!isMessageValid && messageInput) {
-    messageInput.focus();
-  }
-
-  return isNameValid && isEmailValid && isMessageValid;
-};
-
-/**
- * 폼 제출 이벤트 핸들러
+ * 폼 제출 이벤트 핸들러 (event.preventDefault + 전체 필드 검증 + 상태 갱신)
  * @param {Event} e
  */
 const handleFormSubmit = (e) => {
   e.preventDefault();
+  if (!contactForm) return;
 
-  if (!validateForm()) {
+  const nextValues = { ...STATE.form.values };
+  const nextErrors = {};
+  let firstInvalidEl = null;
+
+  FORM_FIELDS.forEach(({ id }) => {
+    const inputEl = contactForm.querySelector(`#${id}`);
+    const trimmed = inputEl ? inputEl.value.trim() : '';
+    if (inputEl) {
+      inputEl.value = trimmed;
+    }
+
+    nextValues[id] = trimmed;
+    const errorMsg = getFieldError(id, trimmed);
+    nextErrors[id] = errorMsg;
+
+    if (errorMsg && !firstInvalidEl && inputEl) {
+      firstInvalidEl = inputEl;
+    }
+  });
+
+  // 유효성 실패 시 STATE.form.errors 업데이트 후 첫 오류 필드로 포커스 이동
+  if (firstInvalidEl) {
+    setState({
+      form: {
+        values: nextValues,
+        errors: nextErrors,
+        submitted: false
+      }
+    });
+    firstInvalidEl.focus();
     return;
   }
 
-  // 제출 성공 피드백 렌더링
-  if (formFeedback) {
-    formFeedback.className = 'form-feedback success';
-    formFeedback.innerHTML = `
-      <i class="fa-solid fa-circle-check" aria-hidden="true"></i>
-      <span><strong>메시지가 성공적으로 전송되었습니다!</strong> 빠른 시일 내에 회신드리겠습니다.</span>
-    `;
+  // 유효성 통과 시 폼 초기화 및 성공 상태 렌더링
+  contactForm.reset();
+  if (feedbackTimeoutId) {
+    clearTimeout(feedbackTimeoutId);
   }
 
-  // 폼 필드 초기화 및 에러 잔여 상태 일괄 해제
-  contactForm.reset();
-  const formInputs = contactForm.querySelectorAll('.form-input, .form-textarea');
-  formInputs.forEach((input) => {
-    input.classList.remove('invalid');
-    input.removeAttribute('aria-invalid');
-  });
-  const errorElements = contactForm.querySelectorAll('.error-message');
-  errorElements.forEach((el) => {
-    el.innerHTML = '';
+  setState({
+    form: {
+      values: { name: '', email: '', message: '' },
+      errors: { name: '', email: '', message: '' },
+      submitted: true
+    }
   });
 
-  // 5초 후 피드백 숨김
-  setTimeout(() => {
-    if (formFeedback) {
-      formFeedback.className = 'form-feedback';
-      formFeedback.innerHTML = '';
+  feedbackTimeoutId = setTimeout(() => {
+    if (STATE.form.submitted) {
+      setState({
+        form: {
+          ...STATE.form,
+          submitted: false
+        }
+      });
     }
   }, 5000);
 };
 
 // --------------------------------------------------------------------------
-// 8. GitHub API 비동기 연동 & 4대 상태 UI 처리
+// 8. GitHub API 비동기 연동 & 4대 상태(로딩/성공/에러/빈 데이터) 처리
 // --------------------------------------------------------------------------
 
 /**
- * GitHub API 비동기 통신 메인 함수 (AbortController 타임아웃 8초 적용)
- * 응답 데이터를 STATE에 저장하면 setState → renderProjects 자동 호출됩니다.
+ * GitHub API 비동기 호출 함수 (fetch + async/await + try/catch + 8초 타임아웃)
  */
 const fetchGitHubProjects = async () => {
-  setState({ projectStatus: 'loading' });
+  setState({
+    projectStatus: 'loading',
+    errorMessage: '',
+    isRateLimit: false
+  });
 
-  // 비동기 안정성 강화: 8초 AbortController 타임아웃 제어
   const abortController = new AbortController();
   const timeoutId = setTimeout(() => {
     abortController.abort();
@@ -584,7 +730,7 @@ const fetchGitHubProjects = async () => {
     });
     clearTimeout(timeoutId);
 
-    // 403 Rate Limit 처리
+    // 403 Rate Limit 응답 처리
     if (response.status === 403) {
       setState({
         projectStatus: 'error',
@@ -600,27 +746,29 @@ const fetchGitHubProjects = async () => {
 
     const repos = await response.json();
 
-    // 빈 데이터 상태 처리
+    // 빈 저장소 목록 처리
     if (!Array.isArray(repos) || repos.length === 0) {
-      setState({ projectStatus: 'empty', repos: [] });
+      setState({
+        projectStatus: 'empty',
+        repos: []
+      });
       return;
     }
 
-    // 성공 상태 — repos를 STATE에 저장하면 renderProjects가 자동 호출됨
+    // 성공 상태 업데이트 → renderFilterButtons & renderProjects 자동 실행
     setState({
-      repos: repos,
+      repos,
       projectStatus: 'success',
       filter: 'all'
     });
-    syncFilterButtons('all');
   } catch (err) {
     clearTimeout(timeoutId);
     console.error('GitHub API 연동 오류:', err);
 
-    const isTimeout = err.name === 'AbortError';
+    const isTimeout = err && err.name === 'AbortError';
     const errorMsg = isTimeout
       ? '네트워크 요청 시간 초과 (8초 타임아웃)'
-      : (err.message || '네트워크 연결 실패');
+      : (err && err.message ? err.message : '네트워크 연결 실패');
 
     setState({
       projectStatus: 'error',
@@ -631,58 +779,24 @@ const fetchGitHubProjects = async () => {
 };
 
 // --------------------------------------------------------------------------
-// 9. 프로젝트 필터 버튼 컨트롤러 (#12 Array.filter 요구사항)
-// --------------------------------------------------------------------------
-
-/**
- * 필터 버튼 active 상태를 UI와 동기화합니다.
- * @param {string} filterValue - 활성화할 필터 값
- */
-const syncFilterButtons = (filterValue) => {
-  const filterBtns = document.querySelectorAll('.filter-btn');
-  filterBtns.forEach((btn) => {
-    const isActive = btn.dataset.filter === filterValue;
-    btn.classList.toggle('active', isActive);
-  });
-};
-
-/**
- * 필터 버튼 클릭 이벤트를 바인딩합니다.
- */
-const initFilterButtons = () => {
-  const filterBtns = document.querySelectorAll('.filter-btn');
-  filterBtns.forEach((btn) => {
-    btn.addEventListener('click', () => {
-      const selectedFilter = btn.dataset.filter;
-
-      // 이미 선택된 필터를 다시 클릭하면 무시
-      if (STATE.filter === selectedFilter) return;
-
-      // STATE.filter 변경 → renderProjects 자동 호출
-      setState({ filter: selectedFilter });
-      syncFilterButtons(selectedFilter);
-    });
-  });
-};
-
-// --------------------------------------------------------------------------
-// 10. 이벤트 리스너 등록 & 앱 초기화
+// 9. 이벤트 리스너 등록 & 앱 초기화
 // --------------------------------------------------------------------------
 const initApp = () => {
-  // 1. 테마 초기화: localStorage 유효성 검증 → 시스템 설정 → 기본값 순으로 결정
+  // 1. 테마 초기화: localStorage 저장값 우선 적용, 없으면 OS prefers-color-scheme 감지
   const savedTheme = localStorage.getItem(THEME_STORAGE_KEY);
   if (savedTheme === 'dark' || savedTheme === 'light') {
     setState({ theme: savedTheme });
   } else {
-    // 유효하지 않은 값이 들어있으면 스토리지 정리 후 시스템 기본값 폴백
     if (savedTheme !== null) {
       localStorage.removeItem(THEME_STORAGE_KEY);
     }
     const prefersDark = window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches;
     setState({ theme: prefersDark ? 'dark' : 'light' });
   }
+  // 초기 테마가 기본값('light')과 동일하더라도 data-theme 속성을 명시적으로 보장
+  renderTheme();
 
-  // OS 다크모드 미디어 쿼리 실시간 감지 리스너 (사용자가 수동 변경하지 않은 경우 시스템 테마 동기화)
+  // OS 다크 모드 미디어 쿼리 실시간 변경 감지 (수동 저장값이 없을 때 시스템 설정 자동 동기화)
   if (window.matchMedia) {
     const colorSchemeQuery = window.matchMedia('(prefers-color-scheme: dark)');
     const handleColorSchemeChange = (e) => {
@@ -691,92 +805,123 @@ const initApp = () => {
         setState({ theme: e.matches ? 'dark' : 'light' });
       }
     };
+
     if (typeof colorSchemeQuery.addEventListener === 'function') {
       colorSchemeQuery.addEventListener('change', handleColorSchemeChange);
-    } else if (typeof colorSchemeQuery.addListener === 'function') {
-      colorSchemeQuery.addListener(handleColorSchemeChange);
     }
   }
 
-  // 2. 이벤트 리스너 등록 (HTML 인라인 이벤트 금지 준수)
+  // 2. 다크 모드 토글 버튼 클릭 → 테마 상태 변경 + localStorage 영속화
   if (themeToggleBtn) {
     themeToggleBtn.addEventListener('click', () => {
-      setState({ theme: STATE.theme === 'dark' ? 'light' : 'dark' });
+      const nextTheme = STATE.theme === 'dark' ? 'light' : 'dark';
+      localStorage.setItem(THEME_STORAGE_KEY, nextTheme);
+      setState({ theme: nextTheme });
     });
   }
 
+  // 3. 모바일 햄버거 메뉴 토글 및 키보드/리사이즈 제어
   if (hamburgerBtn) {
     hamburgerBtn.addEventListener('click', () => {
+      if (STATE.mobileMenuOpen) {
+        shouldRestoreMenuFocus = true;
+      }
       setState({ mobileMenuOpen: !STATE.mobileMenuOpen });
     });
   }
 
-  // 웹 접근성(a11y): Esc 키 누르면 열려있는 모바일 메뉴 닫기
   window.addEventListener('keydown', (e) => {
     if (e.key === 'Escape' && STATE.mobileMenuOpen) {
+      shouldRestoreMenuFocus = true;
       setState({ mobileMenuOpen: false });
     }
   });
 
-  // 네비게이션 링크 클릭 시 모바일 메뉴 닫기
+  window.addEventListener('resize', () => {
+    if (window.innerWidth >= 768 && STATE.mobileMenuOpen) {
+      shouldRestoreMenuFocus = false;
+      setState({ mobileMenuOpen: false });
+    }
+  });
+
   const navLinks = document.querySelectorAll('.nav-link');
   navLinks.forEach((link) => {
     link.addEventListener('click', () => {
-      setState({ mobileMenuOpen: false });
+      if (STATE.mobileMenuOpen) {
+        shouldRestoreMenuFocus = false;
+        setState({ mobileMenuOpen: false });
+      }
     });
   });
 
-  // 스크롤 이벤트 — 스크롤 위치를 STATE에 반영하면 renderScrollUI 자동 호출
+  // 4. 스크롤 이벤트 및 맨 위로 이동 버튼
   window.addEventListener('scroll', () => {
     setState({ scrollY: window.scrollY });
   }, { passive: true });
+  setState({ scrollY: window.scrollY });
 
-  // 스크롤탑 버튼
   if (scrollTopBtn) {
     scrollTopBtn.addEventListener('click', scrollToTop);
   }
 
-  // 3. 폼 유효성 검사 이벤트 바인딩 (blur & input 스마트 검증)
-  const nameInput = document.getElementById('name');
-  const nameError = document.getElementById('name-error');
-  const emailInput = document.getElementById('email');
-  const emailError = document.getElementById('email-error');
-  const messageInput = document.getElementById('message');
-  const messageError = document.getElementById('message-error');
+  // 5. 프로젝트 언어 필터 클릭 이벤트 위임 (동적 추가된 언어 버튼까지 일괄 대응)
+  if (projectFilters) {
+    projectFilters.addEventListener('click', (e) => {
+      const targetBtn = e.target.closest('.filter-btn');
+      if (!targetBtn) return;
 
-  const setupFieldValidation = (inputEl, errorEl, fieldName) => {
-    if (!inputEl || !errorEl) return;
-
-    inputEl.addEventListener('blur', () => {
-      inputEl.value = inputEl.value.trim();
-      validateField(inputEl, errorEl, fieldName, false);
+      const selectedFilter = targetBtn.dataset.filter || 'all';
+      setState({ filter: selectedFilter });
     });
+  }
 
-    inputEl.addEventListener('input', () => {
-      const isAlreadyInvalid = inputEl.classList.contains('invalid');
-      validateField(inputEl, errorEl, fieldName, !isAlreadyInvalid);
-    });
-  };
-
-  setupFieldValidation(nameInput, nameError, '이름');
-  setupFieldValidation(emailInput, emailError, '이메일');
-  setupFieldValidation(messageInput, messageError, '문의 내용');
-
+  // 6. Contact 폼 입력(input) / 포커스 해제(blur) / 제출(submit) 이벤트 연결
   if (contactForm) {
+    FORM_FIELDS.forEach(({ id }) => {
+      const inputEl = contactForm.querySelector(`#${id}`);
+      if (!inputEl) return;
+
+      inputEl.addEventListener('blur', () => {
+        const trimmed = inputEl.value.trim();
+        inputEl.value = trimmed;
+        const errorMsg = getFieldError(id, trimmed);
+
+        setState({
+          form: {
+            ...STATE.form,
+            values: { ...STATE.form.values, [id]: trimmed },
+            errors: { ...STATE.form.errors, [id]: errorMsg },
+            submitted: errorMsg ? false : STATE.form.submitted
+          }
+        });
+      });
+
+      inputEl.addEventListener('input', () => {
+        const currentValue = inputEl.value;
+        const hadError = Boolean(STATE.form.errors[id]);
+        const nextError = hadError ? getFieldError(id, currentValue) : '';
+
+        setState({
+          form: {
+            values: { ...STATE.form.values, [id]: currentValue },
+            errors: { ...STATE.form.errors, [id]: nextError },
+            submitted: false
+          }
+        });
+      });
+    });
+
     contactForm.addEventListener('submit', handleFormSubmit);
   }
 
-  // 4. 스크롤 애니메이션 초기화
+  // 7. 스크롤 진입 애니메이션 초기화
   initScrollAnimation();
 
-  // 5. 필터 버튼 이벤트 바인딩
-  initFilterButtons();
-
-  // 6. GitHub API 호출 (setState를 통해 상태 변경 → renderProjects 자동 호출)
+  // 8. GitHub API 호출
   fetchGitHubProjects();
 };
 
-// defer로 로드되므로 DOM 준비 후 즉시 실행
+// defer 스크립트 로드 후 앱 시작
 if (document.readyState === 'loading') {
   document.addEventListener('DOMContentLoaded', initApp);
 } else {
