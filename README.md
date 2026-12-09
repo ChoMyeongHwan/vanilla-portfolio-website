@@ -134,8 +134,6 @@ const STATE = {
 vanilla-portfolio-website/
 ├── index.html                          # 시맨틱 6대 섹션 마크업 메인 페이지
 ├── README.md                           # 프로젝트 소개, 아키텍처, 기준값 및 스크린샷 문서
-├── assignment.pdf                      # 과제 요구사항 명세서
-├── checklist.md                        # 요구사항 자체 점검 체크리스트
 │
 ├── css/
 │   └── style.css                       # CSS 변수(:root, 다크 모드), 모바일 퍼스트 반응형 스타일시트
