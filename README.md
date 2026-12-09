@@ -13,6 +13,10 @@
 - **GitHub 저장소 URL**: [https://github.com/ChoMyeongHwan/vanilla-portfolio-website](https://github.com/ChoMyeongHwan/vanilla-portfolio-website)
 - **배포 사이트 URL (GitHub Pages)**: [https://chomyeonghwan.github.io/vanilla-portfolio-website/](https://chomyeonghwan.github.io/vanilla-portfolio-website/)
 
+### 📚 학습 및 아키텍처 문서 (`docs/`)
+- **[웹 프론트엔드 핵심 기초 개념서](docs/basic-concepts.md)**: 시맨틱 태그, CSS 변수, Flexbox vs Grid, 모바일 퍼스트, DOM/이벤트, 비동기, 상태 관리 기초 개념 정리
+- **[탑다운(Top-Down) 아키텍처 & 구술 대비 학습 가이드](docs/study-guide.md)**: 전체 시스템 구조, 기능 시연 동선, 핵심 설계 원리 및 코드 라인별 흐름 추적 가이드
+
 ---
 
 ## 🖼️ 화면 스크린샷
@@ -141,9 +145,13 @@ vanilla-portfolio-website/
 ├── js/
 │   └── main.js                         # 중앙 STATE, GitHub API 연동, 필터링, 폼 검증 스크립트
 │
-└── images/
-    ├── profile.png                     # About 섹션 프로필 이미지
-    ├── screenshot-desktop-light.png    # 데스크톱 라이트 모드 스크린샷
-    ├── screenshot-desktop-dark.png     # 데스크톱 다크 모드 스크린샷
-    └── screenshot-mobile.png           # 모바일 반응형 뷰포트 스크린샷
+├── images/
+│   ├── profile.png                     # About 섹션 프로필 이미지
+│   ├── screenshot-desktop-light.png    # 데스크톱 라이트 모드 스크린샷
+│   ├── screenshot-desktop-dark.png     # 데스크톱 다크 모드 스크린샷
+│   └── screenshot-mobile.png           # 모바일 반응형 뷰포트 스크린샷
+│
+└── docs/
+    ├── basic-concepts.md               # 비전공자 눈높이 웹 프론트엔드 핵심 기초 개념서
+    └── study-guide.md                  # 탑다운 아키텍처 분석 및 평가 대비 심화 학습 가이드
 ```
